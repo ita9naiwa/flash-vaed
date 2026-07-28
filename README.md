@@ -1,7 +1,11 @@
 # Flash-VAED
 
 Implementation of **Flash-VAED: Plug-and-Play VAE Decoders for Efficient Video Generation**
-([arXiv:2602.19161](https://arxiv.org/html/2602.19161v1)) for the diffusers Wan 2.1 video VAE.
+for the diffusers Wan 2.1 video VAE.
+
+- **Paper:** [arXiv:2602.19161](https://arxiv.org/abs/2602.19161)
+- **Official repository:** [Aoko955/Flash-VAED](https://github.com/Aoko955/Flash-VAED)
+  (currently under construction)
 
 > **Authorship:** This repository's code and documentation were created by
 > [OpenAI Codex](https://openai.com/codex/). It is an independent implementation
