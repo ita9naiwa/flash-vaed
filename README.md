@@ -1,25 +1,37 @@
 # Flash-VAED
 
-Implementation of **Flash-VAED: Plug-and-Play VAE Decoders for Efficient Video Generation**
-for the diffusers Wan 2.1 video VAE.
+Work-in-progress independent reproduction of **Flash-VAED: Plug-and-Play VAE
+Decoders for Efficient Video Generation** for the diffusers Wan 2.1 video VAE.
+The implementation in this repository is developed by checking each component
+against the method, equations, and experimental settings described in the paper.
 
 - **Paper:** [arXiv:2602.19161](https://arxiv.org/abs/2602.19161)
 - **Official repository:** [Aoko955/Flash-VAED](https://github.com/Aoko955/Flash-VAED)
   (currently under construction)
 
 > **Authorship:** This repository's code and documentation were created by
-> [OpenAI Codex](https://openai.com/codex/). It is an independent implementation
-> of the referenced research and is not an official release from the paper's authors.
+> [OpenAI Codex](https://openai.com/codex/) in collaboration with the repository
+> owner. It is an independent, ongoing reproduction and comparison effort—not an
+> official release from the paper's authors or a copy of their code.
 
-The paper attacks the two things that make a video VAE decoder slow and keeps the decoder
-plug-compatible with the original latent distribution (so no DiT fine-tuning is needed):
+## Paper-to-implementation comparison
 
-| Paper | Where it lives here |
-| --- | --- |
-| §3.1 Independence-aware channel pruning (Eq. 1–3, App. A.2) | `flash_vaed/linalg.py`, `calibrate.py`, `prune.py`, `wan_topology.py` |
-| §3.2 Stage-wise dominant operator optimisation (Eq. 7–10) | `flash_vaed/ops.py`, `surgery.py` |
-| §3.3 Three-phase dynamic distillation (Eq. 4–6, App. A.3) | `flash_vaed/distill.py`, `losses.py` |
-| §4 Metrics / FPS / stage breakdown (Table 1, Fig. 6) | `flash_vaed/metrics.py`, `bench.py` |
+The table below is the working cross-check between the paper and this repository.
+It shows where each reported method is implemented so that behavior, equations,
+and experimental results can be compared directly. Details that the paper leaves
+unspecified are called out separately in [Implementation notes](#implementation-notes).
+
+| Paper method | Implementation in this repository | Comparison target |
+| --- | --- | --- |
+| §3.1 Independence-aware channel pruning (Eq. 1–3, App. A.2) | `flash_vaed/linalg.py`, `calibrate.py`, `prune.py`, `wan_topology.py` | channel selection, reconstruction R², pruning ratio |
+| §3.2 Stage-wise dominant operator optimisation (Eq. 7–10) | `flash_vaed/ops.py`, `surgery.py` | operator substitution, parameter ratio, decoder latency |
+| §3.3 Three-phase dynamic distillation (Eq. 4–6, App. A.3) | `flash_vaed/distill.py`, `losses.py` | phase schedule, loss terms, gradient masking |
+| §4 Experiments (Table 1, Fig. 6) | `flash_vaed/metrics.py`, `bench.py` | PSNR/SSIM/LPIPS, FPS, memory, stage breakdown |
+
+This comparison is limited by the information and compute available: matching an
+equation or architecture does not by itself establish reproduction of the paper's
+trained quality numbers. Results measured in this repository are labeled as such,
+while values quoted from the paper are identified explicitly.
 
 ## Measured results
 
@@ -101,6 +113,29 @@ video = student.decode(latents)                          # streaming decode, [-1
 
 `student.vae` is a full `AutoencoderKLWan`, so `student.vae.decode(z)` works inside any
 diffusers pipeline (`pipe.vae = student.vae`).
+
+For a standalone native diffusers component:
+
+```python
+from flash_vaed import (
+    FlashAutoencoderKLWan,
+    load_flash_vaed,
+    save_pretrained_flash_vaed,
+)
+
+flash = load_flash_vaed(vae, "runs/wan21/phase3_final.pt")
+save_pretrained_flash_vaed(flash, "runs/wan21/diffusers_vae")
+
+vae = FlashAutoencoderKLWan.from_pretrained(
+    "runs/wan21/diffusers_vae", torch_dtype=torch.bfloat16
+)
+video = vae.decode(latents).sample
+pipe.vae = vae
+```
+
+The saved directory uses the standard diffusers `config.json` plus
+`diffusion_pytorch_model.safetensors` layout. It does not need the original
+Wan VAE checkpoint at load time.
 
 ## What the configuration does
 
