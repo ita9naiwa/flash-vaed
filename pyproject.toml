@@ -1,0 +1,32 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "flash-vaed"
+version = "0.1.0"
+description = "Flash-VAED: plug-and-play VAE decoders for efficient video generation (arXiv:2602.19161)"
+readme = "README.md"
+license = { file = "LICENSE" }
+requires-python = ">=3.10"
+dependencies = [
+    "torch>=2.3",
+    "diffusers>=0.33",
+    "safetensors",
+]
+
+[project.optional-dependencies]
+# LPIPS supplies the alpha_2 perceptual term; without it that term is skipped.
+perceptual = ["lpips"]
+video = ["imageio[ffmpeg]"]
+dev = ["pytest", "ruff"]
+
+[tool.setuptools]
+packages = ["flash_vaed"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+filterwarnings = ["ignore::UserWarning"]
+
+[tool.ruff]
+line-length = 120
