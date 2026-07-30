@@ -13,13 +13,13 @@ dependencies = [
     "torch>=2.3",
     "diffusers>=0.33",
     "safetensors",
+    "lpips",
+    "imageio[ffmpeg]",
+    "av",
+    "datasets>=4,<5",
+    "pytest",
+    "ruff",
 ]
-
-[project.optional-dependencies]
-# LPIPS supplies the alpha_2 perceptual term; without it that term is skipped.
-perceptual = ["lpips"]
-video = ["imageio[ffmpeg]"]
-dev = ["pytest", "ruff"]
 
 [tool.setuptools]
 packages = ["flash_vaed"]

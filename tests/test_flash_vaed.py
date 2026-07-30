@@ -181,7 +181,14 @@ def test_cache_slot_count_covers_every_forward_increment():
 def test_operator_replacement_keeps_shapes_and_shrinks_params():
     vae = tiny_vae()
     student = fv.build_flash_vaed(vae, tiny_config())
-    assert student.replaced == {"mid": 4, "up0": 4, "up1": 4, "up2": 4, "up3": 4}
+    assert student.replaced == {
+        "mid": 4,
+        "up0": 4,
+        "up1": 4,
+        "up2": 4,
+        "up3": 4,
+        "rmsnorm_silu": 20,
+    }
     with torch.no_grad():
         reference = fv.decode_latents(vae, latents(1)[0], clamp=True)
         candidate = student.decode(latents(1)[0])
@@ -193,6 +200,18 @@ def test_operator_replacement_preserves_dtype():
     vae = tiny_vae().to(dtype=torch.bfloat16)
     student = fv.build_flash_vaed(vae, tiny_config())
     assert {parameter.dtype for parameter in student.decoder.parameters()} == {torch.bfloat16}
+
+
+def test_fused_rmsnorm_silu_matches_unfused_path():
+    vae = tiny_vae()
+    config = tiny_config()
+    config.fuse_rmsnorm_silu = False
+    unfused = fv.build_flash_vaed(vae, config)
+    config.fuse_rmsnorm_silu = True
+    fused = fv.build_flash_vaed(vae, config)
+    with torch.no_grad():
+        torch.testing.assert_close(fused.decode(latents(1)[0]), unfused.decode(latents(1)[0]))
+    assert fused.replaced["rmsnorm_silu"] > 0
 
 
 def test_time_conv_is_preserved_by_default():
@@ -310,6 +329,35 @@ def test_save_load_roundtrip(tmp_path):
     reloaded = fv.load_flash_vaed(vae, path)
     with torch.no_grad():
         torch.testing.assert_close(pruned.decode(latents(1)[0]), reloaded.decode(latents(1)[0]))
+
+
+def test_native_diffusers_model_decode_contract_and_roundtrip(tmp_path):
+    vae = tiny_vae()
+    student = fv.build_flash_vaed(vae, tiny_config())
+    solution, _ = fv.calibrate(
+        student.vae,
+        student.decoder,
+        student.chain,
+        latents(),
+        256,
+        device="cpu",
+    )
+    pruned = fv.prune_flash_vaed(student, solution)
+    native = fv.as_diffusers_model(pruned)
+
+    z = latents(1)[0]
+    with torch.no_grad():
+        expected = pruned.decode(z)
+        output = native.decode(z)
+        torch.testing.assert_close(output.sample, expected)
+        torch.testing.assert_close(native.decode(z, return_dict=False)[0], expected)
+
+    path = tmp_path / "diffusers_vae"
+    native.save_pretrained(path)
+    reloaded = fv.FlashAutoencoderKLWan.from_pretrained(path)
+    assert reloaded.config._class_name == "FlashAutoencoderKLWan"
+    with torch.no_grad():
+        torch.testing.assert_close(reloaded.decode(z).sample, expected)
 
 
 def test_gradient_mask_freezes_to_be_pruned_channels():

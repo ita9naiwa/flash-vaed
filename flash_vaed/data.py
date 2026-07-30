@@ -12,6 +12,7 @@ from pathlib import Path
 
 import torch
 from torch.utils.data import DataLoader, Dataset
+from torch.utils.data.distributed import DistributedSampler
 
 __all__ = ["LatentVideoPairDataset", "SyntheticLatentDataset", "build_dataloader"]
 
@@ -100,11 +101,14 @@ def build_dataloader(
     shuffle: bool = True,
     num_workers: int = 2,
     drop_last: bool = True,
+    distributed: bool = False,
 ) -> DataLoader:
+    sampler = DistributedSampler(dataset, shuffle=shuffle, drop_last=drop_last) if distributed else None
     return DataLoader(
         dataset,
         batch_size=batch_size,
-        shuffle=shuffle,
+        shuffle=shuffle if sampler is None else False,
+        sampler=sampler,
         num_workers=num_workers,
         drop_last=drop_last,
         collate_fn=_collate,

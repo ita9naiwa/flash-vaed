@@ -15,7 +15,14 @@ from .runtime import decode_latents, patch_cache_counts
 from .surgery import count_parameters, replace_operators
 from .wan_topology import PruneChain, build_prune_chain, feature_taps
 
-__all__ = ["FlashVAED", "build_flash_vaed", "prune_flash_vaed", "save_flash_vaed", "load_flash_vaed"]
+__all__ = [
+    "FlashVAED",
+    "build_flash_vaed",
+    "prune_flash_vaed",
+    "save_flash_vaed",
+    "load_flash_vaed",
+    "save_pretrained_flash_vaed",
+]
 
 
 @dataclass
@@ -71,9 +78,7 @@ def build_flash_vaed(
     if solution is not None:
         apply_pruning(student.decoder, chain, solution)
     slots = patch_cache_counts(student)
-    return FlashVAED(
-        vae=student, config=config, chain=chain, cache_slots=slots, solution=solution, replaced=replaced
-    )
+    return FlashVAED(vae=student, config=config, chain=chain, cache_slots=slots, solution=solution, replaced=replaced)
 
 
 def prune_flash_vaed(model: FlashVAED, solution: PruneSolution) -> FlashVAED:
@@ -130,3 +135,10 @@ def load_flash_vaed(vae: nn.Module, path: str | Path, clone: bool = True, strict
     state = {k: v.to(device=reference.device, dtype=reference.dtype) for k, v in blob["decoder"].items()}
     model.decoder.load_state_dict(state, strict=strict)
     return model
+
+
+def save_pretrained_flash_vaed(model: FlashVAED, path: str | Path, **kwargs) -> None:
+    """Save as a native diffusers component loadable without a base VAE."""
+    from .diffusers_model import as_diffusers_model
+
+    as_diffusers_model(model).save_pretrained(path, **kwargs)

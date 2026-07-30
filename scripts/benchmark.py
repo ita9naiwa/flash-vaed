@@ -38,6 +38,11 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--warmup", type=int, default=2)
     parser.add_argument("--dtype", default="bfloat16", choices=["bfloat16", "float32", "float16"])
     parser.add_argument("--stages", action="store_true", help="also report the per-stage latency breakdown")
+    parser.add_argument(
+        "--no-fused-rmsnorm-silu",
+        action="store_true",
+        help="disable the Triton RMSNorm-SiLU fusion for an A/B comparison",
+    )
     parser.add_argument("--device", default="cuda" if torch.cuda.is_available() else "cpu")
     parser.add_argument("--out", default=None)
     return parser.parse_args()
@@ -49,6 +54,7 @@ def main() -> None:
     vae = AutoencoderKLWan.from_pretrained(args.vae, subfolder=args.subfolder, torch_dtype=dtype).eval()
 
     config = fv.get_preset(args.preset)
+    config.fuse_rmsnorm_silu = not args.no_fused_rmsnorm_silu
     if args.prune_ratio is not None:
         for stage in config.stages:
             if stage.prune_ratio:
@@ -107,6 +113,7 @@ def main() -> None:
         "flash": vars(flash_result),
         "speedup": flash_result.fps / original.fps,
         "param_ratio": flash_result.parameters / original.parameters,
+        "fused_rmsnorm_silu": config.fuse_rmsnorm_silu,
     }
 
     if args.stages:

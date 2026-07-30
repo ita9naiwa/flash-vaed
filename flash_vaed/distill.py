@@ -17,8 +17,10 @@ import time
 from collections.abc import Iterable, Iterator
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
+from typing import Callable
 
 import torch
+import torch.distributed as dist
 import torch.nn as nn
 
 from .build import FlashVAED, build_flash_vaed, prune_flash_vaed, save_flash_vaed
@@ -62,6 +64,8 @@ class TrainConfig:
     # streaming latent-frame chunk at a time to keep activation memory bounded.
     checkpoint_chunks: bool = True
     losses: LossConfig = field(default_factory=LossConfig)
+    rank: int = 0
+    world_size: int = 1
 
 
 _DTYPES = {
@@ -150,6 +154,7 @@ def run_phase(
     train_cfg: TrainConfig,
     solution: PruneSolution | None = None,
     lpips: LPIPSLoss | None = None,
+    checkpoint_callback: Callable[[int, FlashVAED], None] | None = None,
 ) -> dict:
     """Train one phase; returns a history dict of loss terms."""
     device = torch.device(train_cfg.device)
@@ -256,6 +261,11 @@ def run_phase(
             for key, value in terms.items():
                 totals[key] = totals.get(key, 0.0) + float(value.detach()) / train_cfg.grad_accum
 
+        if train_cfg.world_size > 1:
+            for param in params:
+                if param.requires_grad and param.grad is not None:
+                    dist.all_reduce(param.grad, op=dist.ReduceOp.SUM)
+                    param.grad.div_(train_cfg.world_size)
         if train_cfg.grad_clip:
             torch.nn.utils.clip_grad_norm_([p for p in params if p.requires_grad], train_cfg.grad_clip)
         optimizer.step()
@@ -263,18 +273,23 @@ def run_phase(
         totals["step"] = step
         totals["phase"] = phase.index
         history.append(totals)
-        if step % train_cfg.log_every == 0 or step == 1:
+        if train_cfg.rank == 0 and (step % train_cfg.log_every == 0 or step == 1):
             elapsed = time.time() - started
             message = " ".join(f"{k}={v:.4f}" for k, v in totals.items() if k not in ("step", "phase"))
             print(f"[phase {phase.index}] step {step}/{phase.steps} {message} ({elapsed:.1f}s)", flush=True)
             with log_path.open("a") as handle:
                 handle.write(json.dumps(totals) + "\n")
-        if train_cfg.ckpt_every and step % train_cfg.ckpt_every == 0:
+        if train_cfg.rank == 0 and train_cfg.ckpt_every and step % train_cfg.ckpt_every == 0:
             save_flash_vaed(student, out_dir / f"phase{phase.index}_step{step}.pt")
+            if checkpoint_callback is not None:
+                checkpoint_callback(step, student)
 
     if mask is not None:
         mask.remove()
-    save_flash_vaed(student, out_dir / f"phase{phase.index}_final.pt")
+    if train_cfg.rank == 0:
+        save_flash_vaed(student, out_dir / f"phase{phase.index}_final.pt")
+    if train_cfg.world_size > 1:
+        dist.barrier()
     return {"phase": phase.index, "history": history}
 
 
@@ -285,6 +300,7 @@ def run_pipeline(
     train_cfg: TrainConfig,
     phases: list[PhaseConfig] | None = None,
     calib_latents: Iterable[torch.Tensor] | None = None,
+    checkpoint_callback: Callable[[int, int, FlashVAED], None] | None = None,
 ) -> tuple[FlashVAED, dict]:
     """Run phase 1 -> calibration -> phase 2 -> refit -> pruning -> phase 3.
 
@@ -327,51 +343,73 @@ def run_pipeline(
         return out
 
     solution: PruneSolution | None = None
-    for phase in phases:
-        if phase.index == 2 and solution is None:
-            # selection has to precede phase 2: L_ce and the gradient mask both
-            # need to know which channels will be retained.
-            solution, _ = calibrate(
-                student.vae, student.decoder, student.chain, calib_batches(), train_cfg.calib_samples, device=device
-            )
-            solution.save(out_dir / "prune_selection.pt")
-            print(solution.summary(), flush=True)
-            report["r2_after_selection"] = dict(solution.r2)
 
-        if phase.pruned and not student.solution:
-            if solution is None:
-                solution, _ = calibrate(
-                    student.vae,
-                    student.decoder,
-                    student.chain,
-                    calib_batches(),
-                    train_cfg.calib_samples,
-                    device=device,
-                )
-            # refit W on the phase-2 features, keeping the retained channels
-            solution, _ = calibrate(
+    def distributed_calibrate(indices: dict[str, torch.Tensor] | None = None) -> PruneSolution:
+        if train_cfg.rank == 0:
+            fitted, _ = calibrate(
                 student.vae,
                 student.decoder,
                 student.chain,
                 calib_batches(),
                 train_cfg.calib_samples,
-                indices=solution.indices,
+                indices=indices,
                 device=device,
             )
-            solution.save(out_dir / "prune_solution.pt")
+            payload = [fitted]
+        else:
+            payload = [None]
+        if train_cfg.world_size > 1:
+            dist.broadcast_object_list(payload, src=0, device=device)
+        return payload[0]
+
+    for phase in phases:
+        if phase.index == 2 and solution is None:
+            # selection has to precede phase 2: L_ce and the gradient mask both
+            # need to know which channels will be retained.
+            solution = distributed_calibrate()
+            if train_cfg.rank == 0:
+                solution.save(out_dir / "prune_selection.pt")
+                print(solution.summary(), flush=True)
+            report["r2_after_selection"] = dict(solution.r2)
+
+        if phase.pruned and not student.solution:
+            if solution is None:
+                solution = distributed_calibrate()
+            # refit W on the phase-2 features, keeping the retained channels
+            solution = distributed_calibrate(indices=solution.indices)
+            if train_cfg.rank == 0:
+                solution.save(out_dir / "prune_solution.pt")
             report["r2_after_enhancement"] = dict(solution.r2)
-            print(solution.summary(), flush=True)
+            if train_cfg.rank == 0:
+                print(solution.summary(), flush=True)
             student = prune_flash_vaed(student, solution)
             student.vae.to(device)
             report["params"]["flash_decoder_pruned"] = student.num_parameters()
 
-        result = run_phase(teacher, student, loader, phase, train_cfg, solution=solution, lpips=lpips)
+        phase_callback = (
+            (lambda step, model, phase_index=phase.index: checkpoint_callback(phase_index, step, model))
+            if checkpoint_callback is not None
+            else None
+        )
+        result = run_phase(
+            teacher,
+            student,
+            loader,
+            phase,
+            train_cfg,
+            solution=solution,
+            lpips=lpips,
+            checkpoint_callback=phase_callback,
+        )
         report["phases"].append({"index": phase.index, "steps": phase.steps, "final": result["history"][-1:]})
 
-    with (out_dir / "report.json").open("w") as handle:
-        json.dump(
-            {"report": report, "train_cfg": _serialisable(train_cfg), "config": config.to_dict()}, handle, indent=2
-        )
+    if train_cfg.rank == 0:
+        with (out_dir / "report.json").open("w") as handle:
+            json.dump(
+                {"report": report, "train_cfg": _serialisable(train_cfg), "config": config.to_dict()},
+                handle,
+                indent=2,
+            )
     return student, report
 
 

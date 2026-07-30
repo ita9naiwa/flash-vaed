@@ -65,6 +65,9 @@ class FlashVAEDConfig:
     # Head conv (`conv_out`) is left in 3D by default: it is cheap after pruning
     # and keeps the RGB output temporally smooth.
     replace_conv_out: bool = False
+    # Fuse the RMSNorm -> SiLU pairs in residual blocks into one Triton kernel
+    # on CUDA. CPU and unsupported layouts transparently use PyTorch.
+    fuse_rmsnorm_silu: bool = True
     losses: LossConfig = field(default_factory=LossConfig)
 
     def __post_init__(self) -> None:

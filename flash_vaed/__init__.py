@@ -19,7 +19,14 @@ Quick start::
 """
 
 from .bench import benchmark_decoder, profile_summary, stage_latency
-from .build import FlashVAED, build_flash_vaed, load_flash_vaed, prune_flash_vaed, save_flash_vaed
+from .build import (
+    FlashVAED,
+    build_flash_vaed,
+    load_flash_vaed,
+    prune_flash_vaed,
+    save_flash_vaed,
+    save_pretrained_flash_vaed,
+)
 from .calibrate import calibrate, collect_point_features, solve_pruning, svd_report
 from .config import (
     FlashVAEDConfig,
@@ -33,6 +40,8 @@ from .config import (
 )
 from .data import LatentVideoPairDataset, SyntheticLatentDataset, build_dataloader
 from .distill import TrainConfig, run_phase, run_pipeline
+from .diffusers_model import FlashAutoencoderKLWan, as_diffusers_model
+from .fused import FusedRMSNormSiLU, fuse_rmsnorm_silu
 from .linalg import expressivity_loss, greedy_channel_selection, least_squares, r2_score
 from .metrics import compare_decoders, evaluate_decoder, psnr
 from .ops import CausalConv3d, DepthwiseSeparableCausalConv3d, SpatialCausalConv3d
@@ -45,6 +54,7 @@ __version__ = "0.1.0"
 
 __all__ = [
     "FlashVAED",
+    "FlashAutoencoderKLWan",
     "FlashVAEDConfig",
     "LossConfig",
     "PhaseConfig",
@@ -56,9 +66,11 @@ __all__ = [
     "DepthwiseSeparableCausalConv3d",
     "SpatialCausalConv3d",
     "FeatureTaps",
+    "FusedRMSNormSiLU",
     "LatentVideoPairDataset",
     "SyntheticLatentDataset",
     "apply_pruning",
+    "as_diffusers_model",
     "benchmark_decoder",
     "build_dataloader",
     "build_flash_vaed",
@@ -73,6 +85,7 @@ __all__ = [
     "evaluate_decoder",
     "expressivity_loss",
     "feature_taps",
+    "fuse_rmsnorm_silu",
     "get_preset",
     "greedy_channel_selection",
     "least_squares",
@@ -87,6 +100,7 @@ __all__ = [
     "run_phase",
     "run_pipeline",
     "save_flash_vaed",
+    "save_pretrained_flash_vaed",
     "solve_pruning",
     "stage_latency",
     "stage_modules",

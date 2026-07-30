@@ -17,8 +17,11 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))  # run without installing
 
 import argparse
+import os
 
+import imageio.v3 as iio
 import torch
+import torch.distributed as dist
 from diffusers import AutoencoderKLWan
 
 import flash_vaed as fv
@@ -56,6 +59,7 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--ckpt-every", type=int, default=1000)
     parser.add_argument("--calib-batches", type=int, default=8)
     parser.add_argument("--calib-samples", type=int, default=4096)
+    parser.add_argument("--preview-pair", default=None, help="fixed validation .pt pair for checkpoint previews")
     parser.add_argument(
         "--no-checkpoint-chunks",
         action="store_true",
@@ -66,8 +70,61 @@ def parse_args() -> argparse.Namespace:
     return parser.parse_args()
 
 
+def _uint8_video(video: torch.Tensor) -> torch.Tensor:
+    return video.detach().float().clamp(-1, 1).add(1).mul(127.5).round().to(torch.uint8).permute(1, 2, 3, 0).cpu()
+
+
+class PreviewWriter:
+    """Write target | original Wan | Flash-VAED comparisons on rank zero."""
+
+    def __init__(self, teacher: AutoencoderKLWan, pair_path: str, out_dir: Path, device: torch.device):
+        blob = torch.load(pair_path, map_location="cpu", weights_only=True)
+        self.latent = blob["latent"].unsqueeze(0)
+        self.target = blob["video"].unsqueeze(0)
+        self.teacher = teacher
+        self.out_dir = out_dir / "previews"
+        self.out_dir.mkdir(parents=True, exist_ok=True)
+        self.device = device
+        with torch.no_grad():
+            self.original = fv.decode_latents(
+                teacher,
+                self.latent.to(device=device, dtype=next(teacher.parameters()).dtype),
+                clamp=True,
+                cache_slots=fv.count_cache_slots(teacher.decoder),
+            ).cpu()
+
+    @torch.no_grad()
+    def __call__(self, phase: int, step: int, model: fv.FlashVAED) -> None:
+        was_training = model.decoder.training
+        model.decoder.eval()
+        latent = self.latent.to(device=self.device, dtype=next(model.decoder.parameters()).dtype)
+        prediction = model.decode(latent).cpu()
+        model.decoder.train(was_training)
+        frames = _uint8_video(
+            torch.cat(
+                (
+                    self.target[:, :, : prediction.shape[2]],
+                    self.original[:, :, : prediction.shape[2]],
+                    prediction,
+                ),
+                dim=-1,
+            )[0]
+        ).numpy()
+        stem = f"phase{phase}_step_{step:06d}_target_original_flash"
+        iio.imwrite(self.out_dir / f"{stem}.mp4", frames, fps=8, codec="libx264")
+        iio.imwrite(self.out_dir / f"{stem}_middle.png", frames[len(frames) // 2])
+        print(f"[preview] phase={phase} step={step} wrote target|original|flash", flush=True)
+
+
 def main() -> None:
     args = parse_args()
+    world_size = int(os.environ.get("WORLD_SIZE", "1"))
+    rank = int(os.environ.get("RANK", "0"))
+    local_rank = int(os.environ.get("LOCAL_RANK", "0"))
+    if world_size > 1:
+        dist.init_process_group("nccl")
+        torch.cuda.set_device(local_rank)
+        args.device = f"cuda:{local_rank}"
     config = fv.get_preset(args.preset)
     if args.prune_ratio is not None:
         for stage in config.stages:
@@ -89,7 +146,12 @@ def main() -> None:
     else:
         dataset = fv.LatentVideoPairDataset(args.data, latent_frames=args.latent_frames)
         target = args.target
-    loader = fv.build_dataloader(dataset, batch_size=args.batch_size, num_workers=args.num_workers)
+    loader = fv.build_dataloader(
+        dataset,
+        batch_size=args.batch_size,
+        num_workers=args.num_workers,
+        distributed=world_size > 1,
+    )
 
     train_cfg = fv.TrainConfig(
         lr=args.lr,
@@ -107,12 +169,29 @@ def main() -> None:
         calib_samples=args.calib_samples,
         checkpoint_chunks=not args.no_checkpoint_chunks,
         losses=config.losses,
+        rank=rank,
+        world_size=world_size,
     )
     phases = default_phases(shallow_stages=config.pruned_stages or None, steps=tuple(args.steps))
 
-    student, report = fv.run_pipeline(vae, config, loader, train_cfg, phases=phases)
-    print("\nparameters:", report["params"])
-    print(f"checkpoints in {Path(args.out).resolve()}")
+    preview = None
+    if rank == 0 and args.preview_pair:
+        preview_dtype = {"bf16": torch.bfloat16, "fp16": torch.float16, "fp32": torch.float32}[args.dtype]
+        vae.to(device=args.device, dtype=preview_dtype)
+        preview = PreviewWriter(vae, args.preview_pair, Path(args.out), torch.device(args.device))
+    student, report = fv.run_pipeline(
+        vae,
+        config,
+        loader,
+        train_cfg,
+        phases=phases,
+        checkpoint_callback=preview,
+    )
+    if rank == 0:
+        print("\nparameters:", report["params"])
+        print(f"checkpoints in {Path(args.out).resolve()}")
+    if world_size > 1:
+        dist.destroy_process_group()
 
 
 if __name__ == "__main__":

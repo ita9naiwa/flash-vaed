@@ -15,6 +15,7 @@ import torch
 import torch.nn as nn
 
 from .config import FlashVAEDConfig
+from .fused import fuse_rmsnorm_silu
 from .ops import CausalConv3d, DepthwiseSeparableCausalConv3d, SpatialCausalConv3d, convert_conv
 from .wan_topology import stage_conv_targets, stage_modules
 
@@ -64,6 +65,8 @@ def replace_operators(decoder: nn.Module, config: FlashVAEDConfig) -> dict[str, 
             spatial_init=config.spatial_init,
         )
         replaced["conv_out"] = 1
+    if config.fuse_rmsnorm_silu:
+        replaced["rmsnorm_silu"] = fuse_rmsnorm_silu(decoder)
     return replaced
 
 
